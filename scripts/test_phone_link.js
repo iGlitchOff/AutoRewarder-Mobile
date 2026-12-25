@@ -126,9 +126,16 @@ async function impostorNeverGetsTheToken() {
 
 async function olderPcStillWorksUntilOneProvesItself() {
   const old = await pc((url) => (url.startsWith("/verify") ? [404, { ok: false }] : [200, { ok: true, account: "A" }]));
-  phone(linked(old.base));
+  const app = phone(linked(old.base));
   await wait(150);
   assert.ok(old.tokens.includes(TOKEN));
+  const stranger = await pc(() => [404, { ok: false }]);
+  app.onBeaconRaw(announce(stranger.base));
+  app.onBeaconRaw(`AR1|127.0.0.1|${new URL(stranger.base).port}|-`);
+  await wait(150);
+  assert.deepStrictEqual(stranger.tokens, [], "an announced address always needs proof");
+  assert.strictEqual(app.get("state.base"), old.base);
+  stranger.close();
   old.tokens.length = 0;
   phone(linked(old.base, { verifiesPc: true }));
   await wait(150);

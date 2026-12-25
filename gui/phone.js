@@ -1,4 +1,4 @@
-/* AutoRewarder phone companion — LAN or remote HTTPS tunnel (v4.4.10). */
+/* AutoRewarder phone companion — LAN or remote HTTPS tunnel (v4.4.12). */
 function native() {
   try { return window.Android || null; } catch (e) { return null; }
 }
@@ -98,15 +98,16 @@ function randomHex(bytes) {
 /**
  * Check that an address is the linked PC before sending it the access token.
  * The PC answers a random challenge that needs the token, and its answer covers
- * its own address, so another device cannot reuse it.
+ * its own address, so another device cannot reuse it. An address `announced` on
+ * the network has nothing else in its favour, so it always needs that proof.
  */
-async function pcIsTrusted(base) {
+async function pcIsTrusted(base, announced) {
   const n = native();
   const token = state.token;
   if (!token || trustedBases[base] === token) return true;
   // A browser cannot sign, and a host name typed by hand has no proof to match.
-  if (!n || typeof n.hmacSha256 !== "function") return true;
-  if (isLanUrl(base) && !/^http:\/\/[\d.]+:\d+$/.test(base)) return true;
+  if (!n || typeof n.hmacSha256 !== "function") return !announced;
+  if (isLanUrl(base) && !/^http:\/\/[\d.]+:\d+$/.test(base)) return !announced;
   const nonce = randomHex(16);
   const id = n.hmacSha256(token, "id").slice(0, 16);
   const text = await sendHttp(
@@ -125,7 +126,7 @@ async function pcIsTrusted(base) {
   if (data.error === "auth") throw new Error("auth");
   // PC versions without this check answer 404. Accept that only until this PC
   // has proved itself once.
-  return data.status === 404 && !state.verifiesPc;
+  return data.status === 404 && !announced && !state.verifiesPc;
 }
 
 /** Move to an address announced on the network once it proves it is this PC. */
@@ -133,7 +134,7 @@ async function followPc(url) {
   if (!url || url === state.base || Date.now() - (checkedBeacons[url] || 0) < 30000) return;
   checkedBeacons[url] = Date.now();
   try {
-    if (!(await pcIsTrusted(url))) return;
+    if (!(await pcIsTrusted(url, true))) return;
   } catch (e) {
     return;
   }
@@ -713,8 +714,6 @@ async function doPair() {
       if (u && urls.indexOf(u) < 0) urls.push(u);
     };
     addUrl(found.url);
-    addUrl(state.lan);
-    addUrl(state.base);
     setPairStatus(t("phone_pairing"));
     let data = null;
     let used = "";
@@ -991,12 +990,6 @@ function detailHasTaskCounter(detail) {
 
 function cleanTaskDetail(detail) {
   const raw = String(detail || "");
-  const balMatch = raw.match(/\|bal=(\d+)/);
-  if (balMatch) {
-    const num = Number(balMatch[1]);
-    const el = document.getElementById("stat_total");
-    if (el && num > 0) el.textContent = num.toLocaleString();
-  }
   return raw.replace(/\|bal=\d+/g, "").trim();
 }
 
@@ -1167,7 +1160,7 @@ function applyMarket(market) {
 function showAppVersion() {
   const el = document.getElementById("app_version");
   if (!el) return;
-  let ver = "4.4.11";
+  let ver = "4.4.12";
   try {
     const n = native();
     if (n && n.appVersionName) ver = String(n.appVersionName() || ver);
@@ -1691,7 +1684,7 @@ async function checkPhoneUpdate(manual) {
   }
   const n = native();
   try {
-    const mine = n && n.appVersionName ? String(n.appVersionName() || "4.4.11") : "4.4.11";
+    const mine = n && n.appVersionName ? String(n.appVersionName() || "4.4.12") : "4.4.12";
     const mineCode = n && n.appVersionCode ? Number(n.appVersionCode() || 0) : 0;
     const newerThanMine = function (update) {
       if (!update) return false;
