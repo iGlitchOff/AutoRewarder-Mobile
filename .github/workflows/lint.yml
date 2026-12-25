@@ -16,3 +16,5 @@ jobs:
           python-version: "3.12"
       - name: Check version strings
         run: python scripts/check_versions.py
+      - name: Check phone link rules
+        run: node scripts/test_phone_link.js

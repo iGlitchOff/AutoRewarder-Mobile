@@ -22,6 +22,8 @@ const state = {
   phoneUpdateCheckRunning: false,
   phoneUpdateDownloading: false,
   originalUpdateNotified: false,
+  verifiesPc: false,
+  pairNotice: false,
   restored: false,
   bingReady: false,
   autoQueue: [],
@@ -80,6 +82,71 @@ function httpNativeAsync(method, url, body, token, timeoutMs) {
     });
   }
   return Promise.resolve(null);
+}
+
+// Addresses that proved in this session that they are the linked PC.
+let trustedBases = {};
+// Announced addresses already checked, so a repeated announcement costs nothing.
+const checkedBeacons = {};
+
+function randomHex(bytes) {
+  return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), function (b) {
+    return b.toString(16).padStart(2, "0");
+  }).join("");
+}
+
+/**
+ * Check that an address is the linked PC before sending it the access token.
+ * The PC answers a random challenge that needs the token, and its answer covers
+ * its own address, so another device cannot reuse it.
+ */
+async function pcIsTrusted(base) {
+  const n = native();
+  const token = state.token;
+  if (!token || trustedBases[base] === token) return true;
+  // A browser cannot sign, and a host name typed by hand has no proof to match.
+  if (!n || typeof n.hmacSha256 !== "function") return true;
+  if (isLanUrl(base) && !/^http:\/\/[\d.]+:\d+$/.test(base)) return true;
+  const nonce = randomHex(16);
+  const id = n.hmacSha256(token, "id").slice(0, 16);
+  const text = await sendHttp(
+    "GET", base + "/verify?id=" + id + "&nonce=" + nonce, null, "", isLanUrl(base) ? 2200 : 12000
+  );
+  const data = JSON.parse(text || "{}") || {};
+  if (data.ok && Array.isArray(data.proofs)) {
+    if (data.proofs.indexOf(n.hmacSha256(token, nonce + "|" + base)) < 0) return false;
+    trustedBases[base] = token;
+    if (!state.verifiesPc) {
+      state.verifiesPc = true;
+      persist();
+    }
+    return true;
+  }
+  if (data.error === "auth") throw new Error("auth");
+  // PC versions without this check answer 404. Accept that only until this PC
+  // has proved itself once.
+  return data.status === 404 && !state.verifiesPc;
+}
+
+/** Move to an address announced on the network once it proves it is this PC. */
+async function followPc(url) {
+  if (!url || url === state.base || Date.now() - (checkedBeacons[url] || 0) < 30000) return;
+  checkedBeacons[url] = Date.now();
+  try {
+    if (!(await pcIsTrusted(url))) return;
+  } catch (e) {
+    return;
+  }
+  state.base = url;
+  persist();
+  request("GET", "/me").catch(function () {});
+}
+
+function localDay() {
+  const d = new Date();
+  return [d.getFullYear(), d.getMonth() + 1, d.getDate()].map(function (n) {
+    return String(n).padStart(2, "0");
+  }).join("-");
 }
 
 function initLanguage() {
@@ -237,6 +304,7 @@ function persist() {
     membership: state.membership,
     phone: state.phone,
     ready: state.ready,
+    verifiesPc: state.verifiesPc,
   });
 }
 
@@ -249,6 +317,8 @@ function clearPair() {
   state.token = "";
   state.base = "";
   state.lan = "";
+  state.verifiesPc = false;
+  trustedBases = {};
 }
 
 function deviceName() {
@@ -397,6 +467,10 @@ async function request(method, path, body, customTimeoutMs) {
     for (let i = 0; i < urls.length; i++) {
       const url = urls[i] + path;
       try {
+        if (!(await pcIsTrusted(urls[i]))) {
+          last = new Error("unreachable");
+          continue;
+        }
         const text = await sendHttp(
           method, url, body, state.token, customTimeoutMs || (isLanUrl(url) ? 2200 : 12000)
         );
@@ -482,14 +556,13 @@ function applyFound(found) {
     codeEl.value = found.code;
   }
   if (state.token && found.url && found.code === "-") {
-    if (found.url !== state.base) {
-      state.base = found.url;
-      persist();
-      request("GET", "/me").catch(function () {});
-    }
+    followPc(normalizeBase(found.url));
     return;
   }
-  if (found.code && found.code !== "-") {
+  // The PC announces itself every two seconds: keep the reason a code failed.
+  if (state.pairing || state.pairNotice) {
+    // Nothing to add to what is on screen.
+  } else if (found.code && found.code !== "-") {
     setPairStatus(t("phone.pc_found_confirm"));
   } else if (found.url) {
     setPairStatus(t("phone.pc_found_enter"));
@@ -600,6 +673,14 @@ function waitForUrl(ms) {
   });
 }
 
+/** Text for a code the PC refused, or "" if the PC did not answer. */
+function pairErrorText(data) {
+  const known = { bad_code: 1, code_expired: 1, rate_limit: 1 };
+  if (!data || !data.error) return "";
+  if (known[data.error]) return t("phone." + data.error);
+  return data.message || "";
+}
+
 async function doPair() {
   if (state.pairing) {
     setPairStatus(t("phone.already_pairing"));
@@ -612,6 +693,7 @@ async function doPair() {
     return;
   }
   state.pairing = true;
+  state.pairNotice = false;
   setPairBusy(true);
   try {
     if (!state.found || !state.found.url) {
@@ -636,11 +718,13 @@ async function doPair() {
     setPairStatus(t("phone_pairing"));
     let data = null;
     let used = "";
+    let refused = "";
     for (let i = 0; i < urls.length; i++) {
       const base = urls[i];
       const payload = {
         code: code,
-        sig: found.sig || "",
+        // The signature belongs to one scanned address and code.
+        sig: base === normalizeBase(found.url) && code === found.code ? found.sig || "" : "",
         url: base,
         name: deviceName(),
         model: deviceModel(),
@@ -658,10 +742,11 @@ async function doPair() {
         used = base;
         break;
       }
+      refused = pairErrorText(data) || refused;
     }
-    if (!data || !data.ok || !data.token) {
-      const msg = (data && (data.message || data.error)) || "";
-      setPairStatus(msg || t("phone.pc_not_seen"));
+    if (!used) {
+      state.pairNotice = !!refused;
+      setPairStatus(refused || t("phone.pc_not_seen"));
       return;
     }
     state.token = data.token;
@@ -702,6 +787,7 @@ async function restore() {
   state.membership = saved.membership;
   state.phone = saved.phone || deviceName();
   state.ready = !!saved.ready;
+  state.verifiesPc = !!saved.verifiesPc;
   showMain();
   try { if (native() && native().discover) native().discover(); } catch (e) {}
   try {
@@ -736,6 +822,7 @@ async function reconnect(hostOverride) {
   const host = hostOverride || typed || state.lan || state.base;
   if (!host) return false;
   reconnecting = true;
+  const previous = state.base;
   state.base = normalizeBase(host.indexOf("http") === 0 || host.indexOf(":") >= 0 ? host : host + ":38471");
   persist();
   try {
@@ -753,6 +840,11 @@ async function reconnect(hostOverride) {
   } catch (e) {
   } finally {
     reconnecting = false;
+  }
+  // Keep the address that used to work instead of the one that failed.
+  if (state.token && previous) {
+    state.base = previous;
+    persist();
   }
   return false;
 }
@@ -1249,7 +1341,7 @@ function loginBingApp() {
 function runAllPhoneTasks() {
   if (state.pendingVerify || state.verifying) return;
   try {
-    const today = new Date().toISOString().slice(0, 10);
+    const today = localDay();
     const acc = String(state.account || "default").trim();
     localStorage.setItem("ar_auto_daily_" + acc, today);
   } catch (e) {}
@@ -1277,7 +1369,7 @@ function runEverythingPcAndPhone() {
  */
 function autoRunDailyPhoneIfNeeded(overviewData) {
   if (!state.bingReady || state.pendingVerify || state.verifying || state.waitingBingLogin) return;
-  const today = new Date().toISOString().slice(0, 10);
+  const today = localDay();
   const acc = String(state.account || "default").trim();
   const key = "ar_auto_daily_" + acc;
   let lastRunDay = "";
@@ -1384,6 +1476,8 @@ function refreshAll() {
 }
 
 window.onAppResume = function () {
+  // The phone may be on another network now.
+  trustedBases = {};
   try { if (native() && native().keepDiscovering) native().keepDiscovering(); } catch (e) {}
   try { if (native() && native().discover) native().discover(); } catch (e) {}
   const st = bingPackageState();
@@ -1665,6 +1759,10 @@ window.onUpdateFailed = function (msg) {
 };
 
 initLanguage();
+(function () {
+  const code = document.getElementById("pair_code");
+  if (code) code.addEventListener("input", function () { state.pairNotice = false; });
+})();
 try { if (native() && native().discover) native().discover(); } catch (e) {}
 showAppVersion();
 restore();
