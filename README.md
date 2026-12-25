@@ -2,7 +2,7 @@
 
 AutoRewarder Mobile acompaña a AutoRewarder PC cuando necesitas las funciones de teléfono de Microsoft Rewards. Se vincula por QR o código manual, recibe acciones del PC y devuelve el estado de la actividad.
 
-> Versión documentada: **4.4.0**<br>
+> Versión documentada: **4.4.12**<br>
 > Este repositorio: [iGlitchOn/AutoRewarder-Mobile](https://github.com/iGlitchOn/AutoRewarder-Mobile)<br>
 > Compañero del fork [iGlitchOn/AutoRewarder-PC](https://github.com/iGlitchOn/AutoRewarder-PC)<br>
 > Proyecto original: [safarsin/AutoRewarder](https://github.com/safarsin/AutoRewarder)
@@ -165,6 +165,8 @@ Para actualizar:
 ### No aparece el PC
 
 Comprueba que ambos dispositivos estén en la misma red. Desactiva temporalmente VPN o red de invitados, revisa Windows Firewall y prueba el código manual.
+
+Si el PC cambia de dirección en la red, el celular lo sigue solo cuando el PC demuestra que es el que vinculaste (PC 4.5.20 o posterior). Con un PC anterior, desvincula el celular y escanea el QR otra vez.
 
 ### El QR no se lee
 
