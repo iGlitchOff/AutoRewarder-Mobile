@@ -16,3 +16,22 @@ jobs:
           python-version: "3.12"
       - name: Check version strings
         run: python scripts/check_versions.py
+      - name: Check the phone interface
+        run: |
+          node scripts/test_phone_link.js
+          for file in phone.js phone.html i18n.js; do
+            cmp "gui/$file" "android/app/src/main/assets/www/$file"
+          done
+
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      # Only proves that it compiles: the published APK needs the owner's key.
+      - name: Compile the app
+        working-directory: android
+        run: sh gradlew assembleDebug
